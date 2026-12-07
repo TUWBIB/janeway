@@ -34,6 +34,7 @@ from submission import models as submission_models
 from comms import models as comms_models
 from utils import shared, logic as utils_logic
 from utils.logger import get_logger
+from security import logic as security_logic
 
 logger = get_logger(__name__)
 
@@ -843,6 +844,11 @@ def handle_email_change(request, email_address, next_url=""):
     request.user.confirmation_code = uuid.uuid4()
     request.user.clean()
     request.user.save()
+    # Reset links sent to the old address must not work for the new one.
+    models.PasswordResetToken.objects.filter(
+        account=request.user,
+        expired=False,
+    ).update(expired=True)
 
     core_confirm_account_url = get_confirm_account_url(
         request,
@@ -886,6 +892,14 @@ def handle_add_users_to_role(users, role, request):
 
     if not role:
         messages.add_message(request, messages.WARNING, "No role selected.")
+
+    if not security_logic.can_grant_role(request.user, role.slug, request.journal):
+        messages.add_message(
+            request,
+            messages.WARNING,
+            "You cannot add users to that role.",
+        )
+        return
 
     for user in users:
         user.add_account_role(role.slug, request.journal)

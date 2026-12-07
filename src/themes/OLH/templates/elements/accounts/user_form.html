@@ -51,7 +51,7 @@
         {{ form.facebook|foundation }}
     </div>
     <div class="large-3 columns">
-        {{ form.orcid|foundation }}
+        <p><strong>{% trans "ORCID" %}</strong><br>{{ form.instance.orcid|default:"" }}</p>
     </div>
     <div class="large-3 columns">
         {{ form.gndid|foundation }}

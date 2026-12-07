@@ -42,6 +42,7 @@ from core import (
 )
 from core.file_system import JanewayFileSystemStorage
 from core.model_utils import (
+    AbstractSiteChild,
     AbstractSiteModel,
     SVGImageField,
     AbstractLastModifiedModel,
@@ -808,7 +809,9 @@ class Journal(AbstractSiteModel):
         )
 
 
-class PinnedArticle(models.Model):
+class PinnedArticle(AbstractSiteChild, models.Model):
+    SITE_LOOKUP_KEY = "journal"
+
     journal = models.ForeignKey(
         Journal,
         on_delete=models.CASCADE,
@@ -834,7 +837,9 @@ ISSUE_CODE_RE = re.compile("^[a-zA-Z0-9-_]+$")
 # added tuw_year in case the 'issue year' differs from the publication date
 # added tuw_issue_str for double issues like '1/2'
 # added tuw_vlid since we need to be able to resolve bookmarks pointing to vl
-class Issue(AbstractLastModifiedModel):
+class Issue(AbstractSiteChild, AbstractLastModifiedModel):
+    SITE_LOOKUP_KEY = "journal"
+
     journal = models.ForeignKey(
         Journal,
         on_delete=models.CASCADE,
@@ -1405,7 +1410,9 @@ class Issue(AbstractLastModifiedModel):
         ordering = ("order", "-date")        
         unique_together = ("journal", "code")
 
-class IssueType(models.Model):
+class IssueType(AbstractSiteChild, models.Model):
+    SITE_LOOKUP_KEY = "journal"
+
     journal = models.ForeignKey(
         Journal,
         on_delete=models.CASCADE,
@@ -1554,7 +1561,9 @@ class FixedPubCheckItems(models.Model):
         verbose_name_plural = "Fixed pub check items"
 
 
-class PresetPublicationCheckItem(models.Model):
+class PresetPublicationCheckItem(AbstractSiteChild, models.Model):
+    SITE_LOOKUP_KEY = "journal"
+
     journal = models.ForeignKey(
         Journal,
         on_delete=models.CASCADE,
@@ -1602,7 +1611,9 @@ def notification_type():
     )
 
 
-class Notifications(models.Model):
+class Notifications(AbstractSiteChild, models.Model):
+    SITE_LOOKUP_KEY = "journal"
+
     journal = models.ForeignKey(
         Journal,
         on_delete=models.CASCADE,

@@ -17,6 +17,7 @@ from django.contrib.admin.views.decorators import staff_member_required
 from django.contrib.auth.decorators import login_required
 from django.contrib.messages import get_messages
 from django.contrib.contenttypes.models import ContentType
+from django.core.exceptions import PermissionDenied
 from django.contrib.humanize.templatetags.humanize import naturaltime
 from django.templatetags.static import static
 from django.core import serializers
@@ -53,6 +54,7 @@ from journal.logic import get_best_galley, get_galley_content
 from metrics.logic import store_article_access
 from review import forms as review_forms, models as review_models
 from submission import encoding
+from security import logic as security_logic
 from security.decorators import (
     article_exists,
     article_stage_accepted_or_later_required,
@@ -72,6 +74,7 @@ from submission import forms as submission_forms
 from submission import logic as submission_logic
 from identifiers import models as identifier_models
 from utils import models as utils_models, shared, setting_handler, xml_validation
+from core.model_utils import get_site_object_or_404
 from utils.logger import get_logger
 from utils.decorators import GET_language_override
 from events import logic as event_logic
@@ -683,6 +686,7 @@ def download_galley(request, article_id, galley_id):
     galley = get_object_or_404(
         core_models.Galley,
         pk=galley_id,
+        article=article,
         public=True,
     )
 
@@ -769,19 +773,30 @@ def serve_article_file(request, identifier_type, identifier, file_id):
 
 
 @has_request
-@file_user_required
 def serve_article_file_history(
     request,
     identifier_type,
     identifier,
     file_id,
 ):
-    filehistory = get_object_or_404(core_models.FileHistory, pk=file_id)
+    """Serves an old version of a file. file_id is the FileHistory pk."""
+    article = submission_models.Article.get_article(
+        request.journal,
+        identifier_type,
+        identifier,
+    )
+    if not article:
+        raise Http404
     # File History objects are not storing article ids, check parent's instead
-    file = filehistory.file_set.first()
-    if file:
-        return files.serve_file(request, filehistory, file.article)
-    raise Http404
+    filehistory = get_object_or_404(
+        core_models.FileHistory,
+        pk=file_id,
+        file__article_id=article.pk,
+    )
+    file = filehistory.file_set.get(article_id=article.pk)
+    if not security_logic.can_view_file_history(request, request.user, file, article):
+        raise PermissionDenied
+    return files.serve_file(request, filehistory, article)
 
 
 @login_required
@@ -799,7 +814,11 @@ def replace_article_file(request, identifier_type, identifier, file_id):
     article_to_replace = submission_models.Article.get_article(
         request.journal, identifier_type, identifier
     )
-    file_to_replace = get_object_or_404(core_models.File, pk=file_id)
+    file_to_replace = get_object_or_404(
+        core_models.File,
+        pk=file_id,
+        article_id=article_to_replace.pk,
+    )
 
     error = None
 
@@ -850,6 +869,7 @@ def replace_article_file(request, identifier_type, identifier, file_id):
     return render(request, template, context)
 
 
+@require_POST
 @login_required
 @article_exists
 @file_edit_user_required
@@ -862,8 +882,20 @@ def file_reinstate(request, article_id, file_id, file_history_id):
     :param file_history_id: the file history object to reinstate
     :return: a redirect to the contents of the GET parameter 'return'
     """
-    current_file = get_object_or_404(core_models.File, pk=file_id)
-    file_history = get_object_or_404(core_models.FileHistory, pk=file_history_id)
+    article = get_object_or_404(
+        submission_models.Article,
+        pk=article_id,
+        journal=request.journal,
+    )
+    current_file = get_object_or_404(
+        core_models.File,
+        pk=file_id,
+        article_id=article.pk,
+    )
+    file_history = get_object_or_404(
+        current_file.history,
+        pk=file_history_id,
+    )
 
     files.reinstate_historic_file(article, current_file, file_history)
 
@@ -885,7 +917,11 @@ def submit_files_info(request, article_id, file_id):
         pk=article_id,
         journal=request.journal,
     )
-    file_object = get_object_or_404(core_models.File, pk=file_id)
+    file_object = get_object_or_404(
+        core_models.File,
+        pk=file_id,
+        article_id=article_object.pk,
+    )
 
     form = review_forms.ReplacementFileDetails(instance=file_object)
 
@@ -926,7 +962,11 @@ def file_history(request, article_id, file_id):
         pk=article_id,
         journal=request.journal,
     )
-    file_object = get_object_or_404(core_models.File, pk=file_id)
+    file_object = get_object_or_404(
+        core_models.File,
+        pk=file_id,
+        article_id=article_object.pk,
+    )
 
     template = "journal/file_history.html"
     context = {
@@ -969,7 +1009,11 @@ def file_delete(request, article_id, file_id):
         pk=article_id,
         journal=request.journal,
     )
-    file_object = get_object_or_404(core_models.File, pk=file_id)
+    file_object = get_object_or_404(
+        core_models.File,
+        pk=file_id,
+        article_id=article_object.pk,
+    )
 
     file_object.delete()
 
@@ -991,7 +1035,11 @@ def article_file_make_galley(request, article_id, file_id):
         pk=article_id,
         journal=request.journal,
     )
-    janeway_file = get_object_or_404(core_models.File, pk=file_id)
+    janeway_file = get_object_or_404(
+        core_models.File,
+        pk=file_id,
+        article_id=article_object.pk,
+    )
     blob = janeway_file.get_file(article_object, as_bytes=True)
     content_file = ContentFile(blob)
     content_file.name = janeway_file.original_filename
@@ -1444,7 +1492,7 @@ def manage_issues(request, issue_id=None, event=None):
     )
 
     if issue_id:
-        issue = get_object_or_404(models.Issue, pk=issue_id)
+        issue = get_site_object_or_404(models.Issue, request.journal, pk=issue_id)
         form = issue_forms.NewIssue(instance=issue, journal=issue.journal)
         galley_form = issue_forms.IssueGalleyForm()
         sort_form = issue_forms.SortForm()
@@ -1452,8 +1500,8 @@ def manage_issues(request, issue_id=None, event=None):
             modal = "issue"
         if event == "delete":
             modal = "deleteme"
-        if event == "remove":
-            article_id = request.GET.get("article")
+        if event == "remove" and request.method == "POST":
+            article_id = request.POST.get("article")
             article = get_object_or_404(
                 submission_models.Article, pk=article_id, pk__in=issue.article_pks
             )
@@ -1462,7 +1510,9 @@ def manage_issues(request, issue_id=None, event=None):
 
     if request.POST:
         if "make_current" in request.POST:
-            issue = models.Issue.objects.get(id=request.POST["make_current"])
+            issue = get_site_object_or_404(
+                models.Issue, request.journal, pk=request.POST["make_current"]
+            )
 
             if issue.is_published():
                 request.journal.current_issue = issue
@@ -1574,7 +1624,7 @@ def manage_issue_display(request):
 
 @editor_user_required
 def issue_galley(request, issue_id, delete=False):
-    issue = get_object_or_404(models.Issue, pk=issue_id)
+    issue = get_site_object_or_404(models.Issue, request.journal, pk=issue_id)
 
     if request.method == "POST":
         form = issue_forms.IssueGalleyForm(request.POST, request.FILES)
@@ -1787,6 +1837,7 @@ def remove_issue_editor(request, issue_id):
             try:
                 models.IssueEditor.objects.get(
                     pk=issue_editor_id,
+                    issue=issue,
                 ).delete()
                 messages.add_message(
                     request,
@@ -1989,7 +2040,10 @@ def manage_archive_article(request, article_id):
 
         if "delete_note" in request.POST:
             note_id = int(request.POST["delete_note"])
-            publisher_note = submission_models.PublisherNote.objects.get(pk=note_id)
+            publisher_note = get_object_or_404(
+                article.publisher_notes,
+                pk=note_id,
+            )
             publisher_note.delete()
 
         if "add_publisher_note" in request.POST:
@@ -2004,7 +2058,7 @@ def manage_archive_article(request, article_id):
 
         if "save_publisher_note" in request.POST:
             note_id = int(request.POST["save_publisher_note"])
-            pn = submission_models.PublisherNote.objects.get(pk=note_id)
+            pn = get_object_or_404(article.publisher_notes, pk=note_id)
             pn_form = submission_forms.PublisherNoteForm(data=request.POST, instance=pn)
             pn_form.save()
 

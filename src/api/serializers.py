@@ -6,6 +6,7 @@ from core import models as core_models
 from journal import models as journal_models
 from submission import models as submission_models
 from repository import models as repository_models
+from security import logic as security_logic
 
 logger = logging.getLogger(__name__)
 
@@ -242,16 +243,22 @@ class AccountRoleSerializer(serializers.ModelSerializer):
         request = self.context.get("request", None)
         role = data.get("role")
 
-        excluded_roles = ["reader"]
-
-        # if the current user is not staff add the journal-manager role to
-        # the list of excluded roles.
-        if not request or not request.user.is_staff:
-            excluded_roles.append("journal-manager")
-
-        if role.slug in excluded_roles:
+        if (
+            not request
+            or role.slug == "reader"
+            or not security_logic.can_grant_role(
+                request.user, role.slug, data.get("journal")
+            )
+        ):
             raise serializers.ValidationError(
                 {"error": "You cannot add a user to that role via the API."}
+            )
+
+        if (not request or not request.user.is_staff) and (
+            not request.journal or data.get("journal") != request.journal
+        ):
+            raise serializers.ValidationError(
+                {"error": "You can only add roles on the current journal."}
             )
 
         return data

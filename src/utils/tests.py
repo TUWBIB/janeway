@@ -3,6 +3,8 @@ __author__ = "Martin Paul Eve & Andy Byers"
 __license__ = "AGPL v3"
 __maintainer__ = "Birkbeck Centre for Technology and Publishing"
 
+import hashlib
+import hmac
 import io
 import os
 
@@ -17,6 +19,7 @@ from django.contrib.admin.sites import site
 from django.contrib.auth import get_user_model
 from django.contrib.contenttypes.models import ContentType
 from django.template.engine import Engine
+from django.urls import reverse
 
 import mock
 from utils import (
@@ -263,10 +266,12 @@ class SitemapTests(UtilsTests):
             date_published=self.article_one.date_published.strftime("%Y-%m-%d"),
         )
         file = io.StringIO()
-        generate_sitemap(
-            file=file,
-            issue=self.issue_one,
-        )
+        # Earlier tests can leave another time zone active, which shifts the date.
+        with timezone.override(timezone.utc):
+            generate_sitemap(
+                file=file,
+                issue=self.issue_one,
+            )
         self.assertEqual(
             expected_issue_sitemap,
             file.getvalue(),
@@ -1043,6 +1048,16 @@ class NotifyEmail(TestCase):
             self.assertIn(kwargs["replyto"], msg.call_args.kwargs["reply_to"])
 
 
+OIDC_TEST_SETTINGS = dict(
+    OIDC_OP_TOKEN_ENDPOINT="test.janeway.systems/token",
+    OIDC_OP_USER_ENDPOINT="test.janeway.systems/user",
+    OIDC_OP_JWKS_ENDPOINT="test.janeway.systems/jwks",
+    OIDC_RP_CLIENT_ID="test",
+    OIDC_RP_CLIENT_SECRET="test",
+    OIDC_RP_SIGN_ALGO="RS256",
+)
+
+
 class TestOIDC(TestCase):
     @override_settings(
         OIDC_OP_TOKEN_ENDPOINT="test.janeway.systems/token",
@@ -1095,6 +1110,21 @@ class TestOIDC(TestCase):
             oidc_user.first_name,
             "Andrew",
         )
+
+    @override_settings(**OIDC_TEST_SETTINGS)
+    def test_verify_claims_refuses_unverified_email(self):
+        backend = oidc.JanewayOIDCAB()
+        self.assertFalse(
+            backend.verify_claims(
+                {"email": "a@janeway.systems", "email_verified": False}
+            )
+        )
+        self.assertTrue(
+            backend.verify_claims(
+                {"email": "a@janeway.systems", "email_verified": True}
+            )
+        )
+        self.assertTrue(backend.verify_claims({"email": "a@janeway.systems"}))
 
 
 class TestThemeMiddleware(TestCase):
@@ -1715,3 +1745,45 @@ class CheckMailgunStatCommandTests(TestCase):
         call_command("check_mailgun_stat")
         self.log_entry.refresh_from_db()
         self.assertEqual(self.log_entry.message_status, "accepted")
+
+
+class MailgunWebhookSignatureTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.press = helpers.create_press()
+        cls.journal_one, cls.journal_two = helpers.create_journals()
+        cls.log_entry = util_models.LogEntry.objects.create(
+            types="Email", message_id="mailgun-sig-test", message_status="sent"
+        )
+
+    def post(self, signature_key="key-test"):
+        timestamp, token = "1700000000", "abc123"
+        signature = hmac.new(
+            signature_key.encode(), f"{timestamp}{token}".encode(), hashlib.sha256
+        ).hexdigest()
+        return self.client.post(
+            reverse("mailgun_webhook"),
+            {
+                "Message-Id": "mailgun-sig-test",
+                "event": "delivered",
+                "timestamp": timestamp,
+                "token": token,
+                "signature": signature,
+            },
+        )
+
+    @override_settings(MAILGUN_WEBHOOK_SIGNING_KEY="key-test")
+    def test_valid_signature_accepted(self):
+        self.assertEqual(self.post().status_code, 200)
+        self.log_entry.refresh_from_db()
+        self.assertEqual(self.log_entry.message_status, "delivered")
+
+    @override_settings(MAILGUN_WEBHOOK_SIGNING_KEY="key-test")
+    def test_bad_signature_rejected(self):
+        self.assertEqual(self.post(signature_key="wrong").status_code, 403)
+        self.log_entry.refresh_from_db()
+        self.assertEqual(self.log_entry.message_status, "sent")
+
+    @override_settings(MAILGUN_ACCESS_KEY="key-test", MAILGUN_WEBHOOK_SIGNING_KEY="")
+    def test_unsigned_accepted_without_signing_key(self):
+        self.assertEqual(self.post(signature_key="wrong").status_code, 200)

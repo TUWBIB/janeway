@@ -17,11 +17,13 @@ from django.views.decorators.http import require_POST
 from utils.logger import get_logger
 
 from rest_framework import viewsets, generics
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework import permissions
 
 from api import serializers, permissions as api_permissions
 from core import models as core_models
+from security import logic as security_logic
 from submission import models as submission_models
 from journal import models as journal_models
 from repository import models as repository_models
@@ -52,6 +54,7 @@ class AccountViewSet(viewsets.ModelViewSet):
 
     permission_classes = [api_permissions.IsEditor | api_permissions.IsSectionEditor]
     serializer_class = serializers.AccountSerializer
+    http_method_names = ["get"]
 
     def get_queryset(self):
         """
@@ -59,6 +62,11 @@ class AccountViewSet(viewsets.ModelViewSet):
         by filtering against a `email` query parameter in the URL.
         """
         queryset = core_models.Account.objects.all()
+        if not self.request.user.is_staff:
+            # Non-staff only see accounts with a role on the current journal.
+            queryset = queryset.filter(
+                accountrole__journal=self.request.journal,
+            ).distinct()
         search = self.request.query_params.get("search")
         if search:
             escaped = re.escape(search)
@@ -79,8 +87,21 @@ class AccountRoleViewSet(viewsets.ModelViewSet):
     API endpoint that allows user roles to be viewed or edited.
     """
 
-    queryset = core_models.AccountRole.objects.filter()
     serializer_class = serializers.AccountRoleSerializer
+    http_method_names = ["get", "post", "delete"]
+
+    def get_queryset(self):
+        account_roles = core_models.AccountRole.objects.all()
+        if self.request.user.is_staff:
+            return account_roles
+        return account_roles.filter(journal=self.request.journal)
+
+    def perform_destroy(self, instance):
+        if not security_logic.can_grant_role(
+            self.request.user, instance.role.slug, instance.journal
+        ):
+            raise PermissionDenied("You cannot remove that role via the API.")
+        instance.delete()
 
 
 class JournalViewSet(viewsets.ModelViewSet):
