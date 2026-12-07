@@ -17,7 +17,7 @@ def set_galley_file_article_ids(apps, schema_editor):
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("core", "0110_one_click_review_on_by_default"),
+        ("core", "9002_tuw_emulate_filtered_index"),
     ]
 
     operations = [
